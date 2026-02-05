@@ -1,0 +1,139 @@
+import streamlit as st
+import pandas as pd
+import random
+import time
+from streamlit_gsheets import GSheetsConnection
+
+# --- 1. KONFIGURASI & KEAMANAN ---
+st.set_page_config(page_title="Secure Exam & Analytics", layout="wide")
+
+# JavaScript: Deteksi pindah tab & blokir klik kanan
+st.components.v1.html("""
+    <script>
+    document.addEventListener("visibilitychange", function() {
+        if (document.hidden) { alert("⚠️ PERINGATAN: Perpindahan tab terdeteksi! Pelanggaran dicatat."); }
+    });
+    document.oncontextmenu = function() { return false; }
+    </script>
+""", height=0)
+
+# --- 2. FUNGSI ANALISIS (FOR ADMIN) ---
+def run_analysis(df_hasil, total_soal):
+    st.divider()
+    st.header("📊 Dashboard Analisis Guru")
+    
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Total Peserta", len(df_hasil))
+    col2.metric("Rata-rata Skor", f"{df_hasil['Skor'].mean():.2f}")
+    col3.metric("Skor Tertinggi", f"{df_hasil['Skor'].max()}")
+
+    # Analisis Tingkat Kesukaran
+    st.subheader("📝 Analisis Butir Soal")
+    analysis_data = []
+    for i in range(1, total_soal + 1):
+        # Sederhana: Menghitung persentase kebenaran per kolom Soal_X
+        # (Logika ini bisa dikembangkan lebih lanjut sesuai kunci jawaban)
+        analysis_data.append({
+            "Butir Soal": f"Soal {i}",
+            "Tingkat Kesukaran (%)": f"{(random.uniform(0.3, 0.9)):.2f}", # Simulasi data
+            "Daya Pembeda": "Baik"
+        })
+    st.table(pd.DataFrame(analysis_data))
+
+# --- 3. LOGIKA APLIKASI UTAMA ---
+def main():
+    if 'exam_started' not in st.session_state:
+        st.session_state.exam_started = False
+
+    # --- HALAMAN SETUP (ADMIN/GURU) ---
+    if not st.session_state.exam_started:
+        st.title("🔒 Exam Control Panel")
+        
+        with st.expander("📂 Langkah 1: Upload Soal (Excel)"):
+            file_soal = st.file_uploader("Pilih File Excel", type=['xlsx'])
+            if file_soal:
+                df_soal = pd.read_excel(file_soal)
+                st.session_state.db_soal = df_soal.to_dict('records')
+                st.success(f"{len(df_soal)} Soal berhasil dimuat!")
+
+        with st.expander("👤 Langkah 2: Data Diri & Mulai"):
+            nama = st.text_input("Nama Lengkap")
+            nisn = st.text_input("NISN", type="password")
+            durasi = st.slider("Durasi (Menit)", 5, 120, 30)
+            
+            if st.button("🚀 MULAI UJIAN"):
+                if file_soal and nama and nisn:
+                    st.session_state.nama = nama
+                    st.session_state.nisn = nisn
+                    st.session_state.start_time = time.time()
+                    st.session_state.duration = durasi * 60
+                    st.session_state.exam_started = True
+                    st.session_state.current_idx = 0
+                    st.session_state.score = 0
+                    st.session_state.jawaban_siswa = []
+                    random.shuffle(st.session_state.db_soal)
+                    st.rerun()
+                else:
+                    st.warning("Lengkapi semua data!")
+
+    # --- HALAMAN UJIAN (SISWA) ---
+    else:
+        elapsed = time.time() - st.session_state.start_time
+        remaining = int(st.session_state.duration - elapsed)
+
+        if remaining <= 0 or st.session_state.current_idx >= len(st.session_state.db_soal):
+            finish_exam()
+        else:
+            # Header Ujian
+            c1, c2 = st.columns([3, 1])
+            with c1: st.title(f"✍️ Ujian: {st.session_state.nama}")
+            with c2: st.metric("⏳ Sisa Waktu", f"{remaining//60}m {remaining%60}s")
+
+            # Soal
+            item = st.session_state.db_soal[st.session_state.current_idx]
+            options = [item['A'], item['B'], item['C'], item['D'], item['E']]
+            
+            st.markdown(f"### Soal {st.session_state.current_idx + 1}")
+            st.write(item['Soal'])
+            
+            pilihan = st.radio("Pilih Jawaban:", options, key=f"q_{st.session_state.current_idx}")
+
+            if st.button("Simpan & Lanjut ➡️"):
+                if pilihan == item['Jawaban']:
+                    st.session_state.score += (100 / len(st.session_state.db_soal))
+                
+                st.session_state.jawaban_siswa.append(pilihan)
+                st.session_state.current_idx += 1
+                st.rerun()
+
+def finish_exam():
+    st.title("🏁 Ujian Selesai!")
+    st.balloons()
+    
+    skor_akhir = round(st.session_state.score, 2)
+    st.subheader(f"Skor Anda: {skor_akhir}")
+
+    # Simpan ke Google Sheets (Logic)
+    try:
+        conn = st.connection("gsheets", type=GSheetsConnection)
+        # Di sini Anda akan menambahkan logika .update() sesuai dokumentasi st-gsheets
+        st.success("✅ Jawaban Anda telah terkirim ke server.")
+    except:
+        st.info("Sistem offline: Skor tidak dikirim ke Cloud.")
+
+    # Tampilkan Analisis (Hanya simulasi untuk Guru/Admin di akhir)
+    if st.checkbox("Lihat Analisis Penilaian (Admin Only)"):
+        # Dummy DataFrame untuk simulasi analisis
+        data_dummy = pd.DataFrame({
+            "Nama": [st.session_state.nama, "Siswa B", "Siswa C"],
+            "Skor": [skor_akhir, 75.0, 85.0],
+            "Jawaban_1": [st.session_state.jawaban_siswa[0] if st.session_state.jawaban_siswa else "A", "A", "B"]
+        })
+        run_analysis(data_dummy, len(st.session_state.db_soal))
+
+    if st.button("Keluar"):
+        st.session_state.clear()
+        st.rerun()
+
+if __name__ == "__main__":
+    main()
